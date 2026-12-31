@@ -1,0 +1,196 @@
+"""Logic tests; no GPU, camera or network needed.  Run: pytest"""
+import math
+from types import SimpleNamespace as NS
+
+import cv2
+import numpy as np
+import pytest
+
+from blindspot import brain, config
+from blindspot.geometry import Odometry, align_to_gravity, apply, backproject, fit_floor, intrinsics
+from blindspot.navigator import Navigator, plan
+from blindspot.policy import Hazard, SpeechPolicy
+from blindspot.world import ObjectMemory, SpaceMap, bearing, side
+
+
+class Clock:
+    t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def unit(*v):
+    v = np.array(v, float)
+    return v / np.linalg.norm(v)
+
+
+def pose(x=0, z=0, deg=0):
+    T = np.eye(4)
+    a = math.radians(deg)
+    T[:3, :3] = [[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]]
+    T[0, 3], T[2, 3] = x, z
+    return T
+
+
+# --- speech rules -----------------------------------------------------------
+def test_scene_goes_out_once_per_30s_and_only_without_obstacles():
+    c = Clock(); p = SpeechPolicy(c); fired = []
+    for _ in range(95):
+        c.t += 1
+        if p.scene_due(None):
+            fired.append(c.t); p.scene_reply("A quiet hall.", p.epoch)
+    assert len(fired) == 3 and fired[1] - fired[0] == 30
+    c.t += 100
+    assert not p.scene_due(Hazard("chair", 1.0))
+    assert not p.scene_due(None, navigating=True)
+
+
+def test_alert_cancels_reply_in_flight_and_vlm_stays_off_the_topic():
+    c = Clock(); p = SpeechPolicy(c)
+    c.t += 31
+    assert p.scene_due(None)
+    epoch = p.epoch
+    assert "chair" in p.alert(Hazard("chair", 1.2))
+    assert p.scene_reply("You are in an office.", epoch) is None
+    assert p.scene_reply("There is a chair ahead. A window is open.", p.epoch) == "A window is open."
+    assert "chair" in p.handled()
+
+
+def test_alert_is_not_repeated_unless_much_closer_or_gone():
+    c = Clock(); p = SpeechPolicy(c)
+    assert p.alert(Hazard("chair", 1.3))
+    for _ in range(60):
+        c.t += 1
+        assert p.alert(Hazard("chair", 1.2)) is None
+    assert p.alert(Hazard("chair", 0.6)).startswith("Stop!")
+    c.t += config.ALERT_FORGET_S + 1
+    assert p.alert(Hazard("chair", 1.3))
+
+
+# --- requests ---------------------------------------------------------------
+@pytest.mark.parametrize("text,want", [
+    ("Where is my bag?", ("where", "bag")), ("where did I leave my phone", ("where", "phone")),
+    ("Take me to the door please", ("go", "door")), ("remember this as the exit", ("remember", "exit")),
+    ("take me back", ("back", "")), ("stop navigation", ("stop", "")), ("stop", ("stop", "")),
+    ("where am I", (None, "")), ("what am I holding", (None, "")), ("read this sign", (None, "")),
+    ("is this a bus stop", (None, ""))])
+def test_intents(text, want):
+    assert brain.intent(text) == want
+
+
+# --- object memory ----------------------------------------------------------
+def obs(label, pos, emb):
+    return NS(label=label, pos=np.array(pos, float), emb=emb, box=(0, 0, 10, 10))
+
+
+def test_memory_keeps_identity_and_notices_a_move():
+    c = Clock(); m = ObjectMemory(c); red, blue = unit(1, 0, 0), unit(0, 1, 0)
+    for _ in range(4):
+        c.t += 0.3
+        m.observe([obs("cup", (0, 1, 2), red), obs("cup", (0.3, 1, 2), blue)])
+    a, b = m.known()
+    c.t += 60
+    got = m.observe([obs("cup", (4, 1, 4), red)])[0]
+    assert got is a and a.moved and not b.moved and len(m.known()) == 2
+    assert m.find("mug") is a
+
+
+def test_memory_does_not_guess_between_lookalikes():
+    c = Clock(); m = ObjectMemory(c); e = unit(1, 0, 0)
+    for _ in range(4):
+        c.t += 0.3
+        m.observe([obs("chair", (0, 1, 1), e), obs("chair", (3, 1, 1), e)])
+    c.t += 60
+    assert m.observe([obs("chair", (0, 1, 8), e)]) == [None]
+    assert len(m.known()) == 2
+
+
+# --- geometry ---------------------------------------------------------------
+def test_directions():
+    assert side(bearing(pose(), (0, 0, 3))) == "straight ahead"
+    assert side(bearing(pose(), (3, 0, 0))) == "on your right"
+    assert side(bearing(pose(deg=90), (0, 0, 3))) == "on your left"
+    assert side(bearing(pose(), (0, 0, -3))) == "behind you"
+
+
+def test_floor_found_with_a_tilted_phone():
+    K = intrinsics(480, 640)
+    tilt = math.radians(25); down = np.array([0, math.cos(tilt), math.sin(tilt)])
+    v, u = np.mgrid[0:640, 0:480]
+    rays = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(u.shape)], -1)
+    dn = rays @ down
+    depth = np.where(dn > 0.15, 1.3 / np.maximum(dn, 0.15), 8.0)
+    n, d = fit_floor(depth, K)
+    assert abs(d - 1.3) < 0.05 and n @ down > 0.995
+    assert np.allclose(align_to_gravity(n) @ n, [0, 1, 0], atol=1e-6)
+
+
+def test_odometry_follows_a_sideways_walk_and_recovers():
+    rng = np.random.default_rng(1); K = intrinsics(640, 480)
+    wall = cv2.resize(rng.integers(0, 255, (120, 240), np.uint8), (1920, 960), interpolation=cv2.INTER_CUBIC)
+    z = 2.5; f = K[0, 0]; depth = np.full((480, 640), z)
+
+    def shot(x):
+        px = 600 + x * f / z
+        return cv2.warpAffine(wall, np.float32([[1, 0, -px], [0, 1, -200]]), (640, 480))
+    o = Odometry(K)
+    for x in np.arange(0, 1.01, 0.1):
+        ok, _ = o.update(shot(x), depth)
+        assert ok
+    assert np.allclose(o.T[:3, 3], [1, 0, 0], atol=0.08)
+    for _ in range(3):
+        assert not o.update(np.zeros((480, 640), np.uint8), depth)[0]
+    assert o.update(shot(0.1), depth)[0] and abs(o.T[0, 3] - 0.1) < 0.08
+
+
+# --- map and navigation -----------------------------------------------------
+def room_with_wall():
+    s = SpaceMap()
+    s.grid.update({(x, z): -3 for x in range(-20, 21) for z in range(-5, 45)})
+    s.grid.update({(x, 20): 5 for x in range(-20, 8)})     # gap on the right
+    return s
+
+
+def test_map_separates_floor_from_obstacles():
+    s = SpaceMap(); s.floor_y = 1.3
+    g = np.random.default_rng(0).uniform(0, 1, (4000, 2))
+    floor = np.stack([g[:, 0], np.full(4000, 1.3), g[:, 1]], 1)
+    box = np.stack([g[:, 0] + 2, np.full(4000, 0.8), g[:, 1]], 1)
+    for _ in range(3):
+        s.add(np.vstack([floor, box]), np.zeros((8000, 3), np.uint8))
+    assert (5, 5) in s.free() and (25, 5) in s.blocked()
+
+
+def test_route_goes_round_the_wall_with_clearance():
+    s = room_with_wall()
+    path = plan((0, 0, 0), (0, 0, 4), s.blocked(), s.free())
+    assert path and path[-1] == (0, 40)
+    assert min(math.dist(c, w) for c in path for w in s.blocked()) > 3
+
+
+def test_guidance_walks_the_user_to_the_target():
+    c = Clock(); n = Navigator(c); s = room_with_wall(); n.start("door", (0, 0, 4))
+    x = z = deg = 0.0; heard = []
+    for _ in range(400):
+        c.t += 0.5
+        T = pose(x, z, deg); text = n.update(T, True, s)
+        if text:
+            heard.append(text)
+        if not n.active:
+            break
+        if n._last == "fwd":
+            x += 0.25 * math.sin(math.radians(deg)); z += 0.25 * math.cos(math.radians(deg))
+        elif "right" in n._last or n._last == "around":
+            deg += 15
+        elif "left" in n._last:
+            deg -= 15
+        assert (math.floor(x / .1), math.floor(z / .1)) not in s.blocked()
+    assert heard[-1].startswith("You have arrived") and any("Turn" in h for h in heard)
+
+
+def test_navigation_tells_user_to_stop_when_tracking_is_lost():
+    c = Clock(); n = Navigator(c); n.start("door", (0, 0, 4)); said = []
+    for _ in range(8):
+        c.t += 0.5; said.append(n.update(pose(), False, SpaceMap()))
+    assert any(t and t.startswith("Please stop") for t in said)

@@ -1,0 +1,13 @@
+# Install torch first: pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+ultralytics
+transformers==4.57.1
+regex==2024.11.6
+fastapi
+uvicorn[standard]
+requests
+pillow
+scipy
+numpy
+opencv-python
+pytest
+httpx

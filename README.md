@@ -1,159 +1,73 @@
-# BlindSpot 👁️‍🗨️
+# BlindSpot v2
 
-**A real-time, proactive, multimodal assistant for the visually impaired.**
-Team **Odyssey** · Hack-The-Matrix (TECHNIDHI'26) · Track 04 — Multimodal AI
+BlindSpot turns a phone or iPad camera into a guide for blind people. It warns about obstacles, remembers where things are, and talks you to them.
 
-BlindSpot continuously *watches* (camera) and *listens* (microphone), and speaks
-to the user through voice — but only when something genuinely matters, so it never
-overwhelms them. Unlike reactive "tap and ask" tools (e.g. Meta Ray-Ban), it is
-**proactive and continuous**: it narrates the world on scene change, warns
-instantly about obstacles/hazards while moving, answers spoken questions, and
-reads text aloud.
+- **Warns first.** Anything in your walking path, including things at head height that a cane misses, triggers a spoken alert. Alerts are computed on the laptop and never wait for the cloud.
+- **Remembers objects.** "Where is my bag?" → "I saw your bag 2 minutes ago, about 4 steps away, on your left."
+- **Guides you.** "Take me to the chair", "remember this as the door", "take me back". It plans a route around obstacles and speaks each turn.
+- **Answers questions.** "What does this sign say?" goes to a cloud vision model with the current frame.
+- **Knows when to be quiet.** An alert cuts off any other speech, the same obstacle is not announced again and again, and unprompted descriptions come at most every 30 seconds.
 
----
+> BlindSpot is a prototype. It has not been tested with blind users and does not replace a cane, a guide dog or a sighted guide.
 
-## ⚠️ IMPORTANT — read before you run (the VLM brain needs a GPU/cloud)
-
-BlindSpot is a **two-part system by design**:
-
-| Part | Runs on | Handles |
-|------|---------|---------|
-| **Fast local models** | the user's laptop (a normal GPU laptop, e.g. RTX 3050 6 GB) | YOLO object detection, YAMNet sound, Whisper speech, all the decision logic, voice output |
-| **VLM "brain"** — **Qwen2.5-VL-7B** | a **cloud GPU / Hugging Face Space** (≈16 GB VRAM) | rich scene understanding, reading text, answering questions |
-
-> **The 7-billion-parameter VLM cannot run on a laptop or phone — it needs a GPU
-> with ~16 GB of VRAM.** This is intentional and standard (Apple Intelligence and
-> Meta's glasses do the same: light models on-device, heavy model in the cloud).
->
-> **If you run this without deploying the VLM, the system is NOT broken** — the
-> local half (live detection, obstacle/hazard warnings, voice) still works. The
-> rich descriptions and question-answering simply won't appear until the VLM
-> endpoint is connected. By default the code ships in **`stub` mode**, which
-> returns placeholder brain answers so the whole pipeline runs with **zero GPU
-> cost** for evaluation.
->
-> To see the *full* system, deploy the VLM (5 minutes, see below) and point the
-> app at it. We deploy it on a Hugging Face **GPU Space** — the exact code we use
-> is included in this repo under [`vlm_space/`](vlm_space/).
-
-> 📞 **Want to see it fully running, or need help deploying the VLM?**
-> Reach out to **Abhinav (Team Odyssey)** — we're happy to set up the cloud VLM
-> and give you a live walkthrough:
-> **Phone:** 9346094913 · **Email:** ayyagariabhinav21@gmail.com
-
----
-
-## How it works (architecture)
+## How it works
 
 ```
- Camera + Microphone  (continuous)
-        │
- FAST LOCAL MODELS  (laptop, every frame — free, instant)
-   • YOLOv8m        → objects + positions + distance      (blindspot/vision.py)
-   • Tracker        → persistence + "is it approaching?"  (blindspot/tracker.py)
-   • Motion         → is the WEARER moving or still?       (blindspot/motion.py)
-   • YAMNet         → 521 environmental sound classes      (blindspot/audio.py)
-   • Whisper        → the user's spoken questions          (blindspot/listen.py)
-        │
- DECISION / FUSION LAYER   (blindspot/flag.py)  ← the multimodal core
-   • Instant local SAFETY reflex (obstacle/hazard) — can't wait for the cloud
-   • Sound raises the severity of what's seen (cross-modal interaction)
-   • Offers a frame to the VLM only on real scene change (not every frame)
-   • Stays SILENT when nothing matters  ← the "don't overwhelm" feature
-        │
- VLM BRAIN  (cloud GPU — only when triggered)   (blindspot/vlm.py → vlm_space/)
-   • Qwen2.5-VL-7B: raw frame + vision facts + sound facts + question
-   • Reasons across all inputs, reads text, replies in one spoken sentence
-        │
- VOICE OUTPUT   (edge-tts neural on laptop, or the phone's own voice)
+phone camera ──JPEG──▶ laptop GPU
+                         ├─ YOLO11 segmentation     what is there
+                         ├─ Depth Anything V2       how far, in metres
+                         ├─ ORB + PnP odometry      where the camera is
+                         ├─ voxel map + floor grid  live 3D reconstruction
+                         ├─ object memory (DINOv2)  which object is which
+                         ├─ A* route planner        turn-by-turn directions
+                         └─ speech rules            who may speak, and when
+                                  │
+             one frame per 30 s, or per question
+                                  ▼
+                       cloud VLM (Qwen on Nebius)
 ```
 
-**Why this satisfies "2+ modalities that actively influence each other":** audio
-changes how vision is interpreted (a vehicle you *see* + an engine you *hear* +
-getting *closer* = a warning; the same vehicle in silence = parked, stay quiet),
-and both are passed together into the VLM, which reasons over image + text jointly.
+The dashboard shows the 3D map being built, the remembered objects, the route and the conversation.
 
----
+## Run it
 
-## Repository layout
+You need Python 3.11 and an NVIDIA GPU. It was developed on an RTX 5060 Laptop with 8 GB.
 
 ```
-BlindSpot/
-├── README.md                  ← you are here
-├── SETUP.md                   ← step-by-step laptop setup
-├── run.py                     ← desktop launcher (webcam demo)
-├── config.py                  ← ALL tunables (models, thresholds, VLM endpoint)
-├── requirements-core.txt      ← Tiers 1 & 2 deps
-├── requirements-audio.txt     ← Tier 3 deps (TensorFlow/YAMNet, Whisper)
-├── blindspot/                 ← the local pipeline
-│   ├── camera.py  vision.py  tracker.py  motion.py
-│   ├── audio.py   listen.py  speech.py
-│   ├── flag.py    vlm.py     pipeline.py  narrator.py
-├── webapp/                    ← phone-as-camera web demo
-│   ├── server.py              ← FastAPI: phone → laptop pipeline → voice
-│   └── static/phone.html · dashboard.html
-└── vlm_space/                 ← the VLM brain (DEPLOY THIS TO A GPU/CLOUD)
-    ├── app.py                 ← Qwen2.5-VL-7B server (Gradio, HF-Space ready)
-    ├── requirements.txt
-    └── README.md              ← click-by-click deploy guide
+python -m venv .venv
+.venv\Scripts\activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+pip install -r requirements.txt
+copy .env.example .env
+python -m blindspot.server
 ```
 
----
+Put your Nebius key in `.env`. Without it, everything except descriptions and open questions still works. Model weights download on the first run.
 
-## Running it
+The server prints a dashboard link and a phone link, both with an access key. Phones only allow the camera over HTTPS, so in a second terminal run `ngrok http 8000` and open `https://<ngrok address>/phone?k=<key>` on the phone.
 
-### 1. Local pipeline (laptop)
-See **[SETUP.md](SETUP.md)** for the full, verified steps. Short version:
-```bash
-# Python 3.11 recommended
-python -m venv .venv && .venv\Scripts\activate      # (Windows)
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
-pip install -r requirements-core.txt
-python run.py narrator          # webcam → detection → voice (works with no VLM)
-```
+Run the tests with `pytest`.
 
-### 2. Phone demo (phone = camera/mic/speaker, laptop = brain)
-```bash
-pip install -r webapp/requirements-web.txt
-python -m webapp.server         # starts on :8000
-# then expose it and open on a phone:
-ngrok http 8000                 # open the https URL + /phone on the phone
-#                                 open the https URL + /dashboard on the laptop
-```
+## Limits
 
-### 3. The VLM brain (required for full functionality)
-Deploy [`vlm_space/`](vlm_space/) to a Hugging Face **GPU Space** (or any GPU with
-~16 GB VRAM). Full instructions: **[vlm_space/README.md](vlm_space/README.md)**.
-Then point the app at it:
-```bash
-set BLINDSPOT_VLM=gradio
-set BLINDSPOT_VLM_SPACE=<your-username>/<your-space-name>
-```
-Without this, `config.VLM_MODE` stays `stub` and the app runs locally with
-placeholder brain replies (nothing is broken — just no cloud reasoning).
+- Distance comes from one camera, so it is an estimate. Calibrate with `BLINDSPOT_DEPTH_SCALE` and `BLINDSPOT_FOV`.
+- Position drifts on long walks, because there is no loop closure. The map lasts for one session.
+- It recognises the 80 COCO object types. Doors are not among them, so save them as places.
+- A connection drop stops the alerts. The phone says so out loud.
 
----
+## Built during hackmas, and what came before
 
-## What works vs. what we claim (honest scope)
+BlindSpot v1 existed before this hackathon. It is in this repository's history up to commit `121249b`. This section discloses the reuse, as the Devfolio Code of Conduct asks.
 
-✅ Live object detection with position/distance, instant obstacle & approaching
-hazard warnings (only while the user is moving), motion awareness (moving vs.
-still), environmental sound awareness, spoken questions, text reading and rich
-scene descriptions via the VLM, a phone-as-sensor web demo, and a live dashboard.
+| | |
+|---|---|
+| **Carried over from v1** | The idea; the phone, laptop and cloud VLM split; YOLO for detection; the wake word; the overall phone and dashboard concept. Some prompt wording is adapted from v1. |
+| **New in v2** | Metric depth, camera tracking, 3D reconstruction, object memory, navigation, depth-based and head-height alerts, saved places, the speech rules, access keys and the tests. The v1 source files were removed and the code was rewritten. |
 
-❌ Not a certified medical/mobility device, not street-safe for unsupervised real
-use, not running fully on-device. It is a **working proof-of-concept of
-continuous, proactive multimodal assistance.**
+v2 was written with Claude Code as an AI coding assistant.
 
----
+## Credits
 
-## Models used (all pre-trained, no training from scratch)
-
-| Job | Model | Where |
-|-----|-------|-------|
-| Object detection | YOLOv8m | laptop |
-| Sound classification | YAMNet (521 classes) | laptop |
-| Speech-to-text | Whisper (base) | laptop |
-| Text-to-speech | edge-tts (neural) / browser voice | laptop / phone |
-| Vision-language reasoning | **Qwen2.5-VL-7B** | **cloud GPU** |
-```
+- [REMIND](https://github.com/cvar-vision-dl/remind-reid-tracker) (Diaz-Pereda et al., arXiv 2607.09267) inspired the object memory. This is our own simplified version, not their code.
+- [LingBot-Map](https://github.com/Robbyant/lingbot-map) inspired the live reconstruction. It is not used here.
+- [YOLO11](https://github.com/ultralytics/ultralytics), [Depth Anything V2](https://github.com/DepthAnything/Depth-Anything-V2), [DINOv2](https://github.com/facebookresearch/dinov2), [three.js](https://threejs.org)

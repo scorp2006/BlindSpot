@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BlindSpot</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; color: #fff;
+    font: 600 22px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .3; }
+  main { position: relative; height: 100%; display: flex; flex-direction: column; gap: 14px;
+    padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)); }
+  #status { font-size: 17px; color: #ffe14d; min-height: 1.4em; }
+  #caption { flex: 0 1 auto; font-size: 28px; overflow: auto; }
+  button { font: inherit; border: 3px solid #fff; border-radius: 20px; color: #fff; background: #000; }
+  button:focus-visible, input:focus-visible { outline: 5px solid #ffe14d; outline-offset: 3px; }
+  #main { flex: 1; min-height: 40vh; font-size: 36px; background: #ffe14d; color: #000; border-color: #ffe14d; }
+  #main.listening { background: #fff; border-color: #fff; }
+  #end { min-height: 64px; }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; font: inherit; padding: 12px; border-radius: 14px; border: 2px solid #fff;
+    background: #000; color: #fff; }
+  form button { padding: 0 20px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted aria-hidden="true"></video>
+<main>
+  <div id="status" role="status">Ready</div>
+  <div id="caption">Hold the phone upright at chest height, camera facing forward.</div>
+  <button id="main">Start</button>
+  <form id="form" hidden><input id="text" aria-label="Type a question" placeholder="Or type a question"
+    autocomplete="off"><button>Ask</button></form>
+  <button id="end" hidden>End session</button>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const WAKE = /\b(?:hey |hi |ok )?blind ?spot\b[,.!]?\s*/i;
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const canvas = document.createElement('canvas');
+let running = false, listening = false, wake = null, lock = null;
+
+// --- voice: alerts cut in, an interrupted answer resumes afterwards ---------
+let queue = [], now = null, voice = null;
+const loadVoice = () => { const v = speechSynthesis.getVoices();
+  voice = v.find(x => /^en/i.test(x.lang) && x.localService) || v.find(x => /^en/i.test(x.lang)) || null; };
+loadVoice(); speechSynthesis.onvoiceschanged = loadVoice;
+
+function next() {
+  if (now || listening || !queue.length) return;
+  const m = now = queue.shift();
+  const u = new SpeechSynthesisUtterance(m.text);
+  if (voice) u.voice = voice;
+  u.rate = m.kind === 'alert' ? 1.15 : 1.02;
+  const done = () => { if (now === m) { now = null; clearTimeout(m.guard); next(); } };
+  u.onend = u.onerror = done;
+  m.guard = setTimeout(done, 3000 + m.text.length * 110);   // iOS sometimes drops onend
+  $('caption').textContent = m.text;
+  speechSynthesis.resume(); speechSynthesis.speak(u);
+}
+function hush() { const m = now; now = null; if (m) clearTimeout(m.guard); speechSynthesis.cancel(); return m; }
+function say(list) {
+  for (const m of list || []) {
+    if (m.interrupt) {
+      const cut = hush();
+      queue = queue.filter(x => x.kind === 'answer');
+      if (cut && cut.kind === 'answer') queue.unshift(cut);
+      queue.unshift(m);
+      if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
+    } else {
+      if (m.kind === 'nav') queue = queue.filter(x => x.kind !== 'nav');  // old turns are wrong turns
+      queue.push(m);
+    }
+  }
+  setTimeout(next, 60);     // Safari drops speech started right after cancel()
+}
+
+// --- camera -----------------------------------------------------------------
+async function loop() {
+  while (running) {
+    const t = performance.now(), v = $('video');
+    try {
+      const s = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
+      canvas.width = Math.round(v.videoWidth * s); canvas.height = Math.round(v.videoHeight * s);
+      canvas.getContext('2d').drawImage(v, 0, 0, canvas.width, canvas.height);
+      const jpg = await new Promise(r => canvas.toBlob(r, 'image/jpeg', .7));
+      const r = await fetch('/frame', { method: 'POST', body: jpg, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      if (!running) return;
+      $('status').textContent = d.nav ? 'Guiding to ' + d.nav : d.tracked ? 'Watching' : 'Finding my bearings, look around slowly';
+      say(d.speak);
+    } catch (e) {
+      if (running && $('status').textContent !== 'Connection lost')
+        say([{ kind: 'alert', text: 'Connection lost. I cannot warn you right now.', interrupt: true }]);
+      $('status').textContent = 'Connection lost';
+      await new Promise(r => setTimeout(r, 800));
+    }
+    await new Promise(r => setTimeout(r, Math.max(0, 120 - (performance.now() - t))));
+  }
+}
+
+// --- questions --------------------------------------------------------------
+async function ask(text) {
+  text = text.trim(); if (!text) return;
+  hush(); queue = [];
+  $('caption').textContent = '“' + text + '”';
+  try {
+    const r = await fetch('/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }) });
+    say((await r.json()).speak);
+  } catch (e) { say([{ kind: 'answer', text: 'I could not send that. Please try again.' }]); }
+}
+function listen() {
+  if (!SR) { $('text').focus(); return; }
+  if (listening) return;
+  listening = true; hush(); queue = queue.filter(m => m.kind === 'alert');
+  try { wake && wake.abort(); } catch (e) {}
+  const r = new SR(); let got = '';
+  r.lang = 'en-US';
+  r.onresult = e => { got = e.results[0][0].transcript; };
+  r.onerror = () => {};
+  r.onend = () => {
+    listening = false; $('main').classList.remove('listening'); $('main').textContent = 'Tap to ask';
+    if (got) ask(got); else say([{ kind: 'answer', text: "I didn't catch that." }]);
+    startWake();
+  };
+  $('main').classList.add('listening'); $('main').textContent = 'Listening';
+  setTimeout(() => { try { r.start(); } catch (e) { r.onend(); } }, 150);
+}
+function startWake() {
+  if (!SR || !running || listening) return;
+  if (!wake) {
+    wake = new SR(); wake.continuous = true; wake.lang = 'en-US';
+    wake.onresult = e => {
+      if (now) return;                                  // our own voice
+      const heard = e.results[e.results.length - 1][0].transcript, hit = heard.match(WAKE);
+      if (!hit) return;
+      const rest = heard.slice(hit.index + hit[0].length).trim();
+      rest.length > 2 ? ask(rest) : listen();
+    };
+    wake.onerror = () => {};
+    wake.onend = () => setTimeout(startWake, 400);
+  }
+  try { wake.start(); } catch (e) {}
+}
+
+$('main').onclick = async () => {
+  if (running) return listen();
+  const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u);  // unlock iOS audio
+  try {
+    $('video').srcObject = await navigator.mediaDevices.getUserMedia({ audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } } });
+    await $('video').play();
+  } catch (e) {
+    $('status').textContent = 'Camera blocked';
+    return say([{ kind: 'answer', text: 'I need the camera. Please allow it and tap Start again.' }]);
+  }
+  await fetch('/reset', { method: 'POST' }).catch(() => {});
+  running = true;
+  $('main').textContent = 'Tap to ask'; $('end').hidden = $('form').hidden = false;
+  try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+  say([{ kind: 'answer', text: 'BlindSpot is ready. Look around slowly so I can learn the space.' }]);
+  startWake(); loop();
+};
+$('form').onsubmit = e => { e.preventDefault(); ask($('text').value); $('text').value = ''; };
+$('end').onclick = () => {
+  running = false; hush(); queue = [];
+  try { wake && wake.abort(); } catch (e) {}
+  $('video').srcObject.getTracks().forEach(t => t.stop());
+  if (lock) lock.release().catch(() => {});
+  fetch('/reset', { method: 'POST' }).catch(() => {});
+  $('main').textContent = 'Start'; $('end').hidden = $('form').hidden = true; $('status').textContent = 'Ended';
+  say([{ kind: 'answer', text: 'Session ended.' }]);
+};
+document.addEventListener('visibilitychange', async () => {
+  if (!document.hidden && running) try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+});
+</script>
+</body>
+</html>

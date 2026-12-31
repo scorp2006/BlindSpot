@@ -1,3 +1,1 @@
-"""BlindSpot - real-time multimodal assistive system for the visually impaired."""
-
-__version__ = "0.1.0"
+"""BlindSpot v2: spatial memory and navigation for blind users."""
