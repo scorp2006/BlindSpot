@@ -12,7 +12,7 @@
     background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, "Segoe UI", sans-serif; }
   #map { position: relative; overflow: hidden; }
   #map canvas { display: block; }
-  #bar { position: absolute; left: 20px; top: 16px; pointer-events: none; }
+  #bar { position: absolute; left: 12px; top: 12px; padding: 8px 12px; border-radius: 8px; background: rgba(16, 21, 26, .85); pointer-events: none; }
   h1 { margin: 0 0 2px; font-size: 22px; letter-spacing: -.02em; }
   #facts { color: var(--dim); }
   #alert { position: absolute; left: 20px; bottom: 20px; right: 20px; font-size: 26px; font-weight: 650;
@@ -78,13 +78,13 @@ async function poll() {
     $('alert').textContent = s.nav ? 'Guiding to ' + s.nav.name : '';
     if (s.hazard) $('alert').textContent = s.hazard.label + ', ' + s.hazard.dist.toFixed(1) + ' m';
     $('alert').style.color = s.hazard ? 'var(--red)' : 'var(--sun)';
-    const [x, h, z, yaw] = s.pose; user.position.copy(P(x, h, z)); user.rotation.y = -yaw;
+    const [x, h, z, yaw] = s.pose; user.position.copy(P(x, .2, z)); user.rotation.y = -yaw;
     follow = P(x + Math.sin(yaw) * 1.2, .5, z + Math.cos(yaw) * 1.2);
     drawTrail(s.trail.map(p => P(p[0], .04, p[1])));
     drawRoute(s.nav ? s.nav.path.map(c => P((c[0] + .5) * .1, .06, (c[1] + .5) * .1)) : []);
     tags.forEach(t => t.e.remove());
     tags = s.things.map(t => { const e = el('div', 'tag' + (t.place ? ' place' : ''), t.label); box.append(e);
-      return { e, p: P(...t.pos) }; });
+      return { e, p: P(t.pos[0], t.place ? .1 : t.pos[1], t.pos[2]) }; });
     $('things').replaceChildren(...s.things.filter(t => !t.place).reverse().map(t => { const d = el('div', 'thing');
       const pic = el(t.thumb ? 'img' : 'i'); if (t.thumb) { pic.src = 'data:image/jpeg;base64,' + t.thumb; pic.alt = ''; }
       d.append(pic, el('div', '', t.label), el('small', '', t.moved ? 'moved, ' + t.ago : t.ago)); return d; }));

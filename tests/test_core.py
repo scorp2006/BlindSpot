@@ -194,3 +194,30 @@ def test_navigation_tells_user_to_stop_when_tracking_is_lost():
     for _ in range(8):
         c.t += 0.5; said.append(n.update(pose(), False, SpaceMap()))
     assert any(t and t.startswith("Please stop") for t in said)
+
+
+# --- the whole app over HTTP, with stand-ins for the GPU models --------------
+def test_app_end_to_end(monkeypatch):
+    from fastapi.testclient import TestClient
+    from blindspot import server
+    from blindspot.session import Session
+    K = intrinsics(480, 640); rng = np.random.default_rng(0)
+    v = np.mgrid[0:640, 0:480][0]
+    depth = np.minimum(1.3 * K[1, 1] / np.maximum(v - K[1, 2], 1), 3.0)   # floor, then a wall
+    picture = cv2.resize(rng.integers(0, 255, (160, 120, 3), np.uint8), (480, 640))
+    monkeypatch.setattr(server, "session", Session(lambda img: ([], depth.copy()), ask=lambda *a: "A blank wall."))
+    jpg = cv2.imencode(".jpg", picture)[1].tobytes()
+    with TestClient(server.app) as c:
+        assert c.get("/state").status_code == 403 and c.post("/frame", content=jpg).status_code == 403
+        assert c.get(f"/state?k={server.KEY}").status_code == 200
+        assert c.post("/frame", content=b"junk").status_code == 400
+        for _ in range(4):
+            assert c.post("/frame", content=jpg).json()["tracked"]
+        cloud, state = c.get("/cloud").json(), c.get("/state").json()
+        assert len(cloud) > 400 and len(cloud) % 4 == 0
+        assert state["live"] and abs(state["pose"][1] - 1.3) < 0.1
+        assert c.get("/view.jpg").content[:2] == b"\xff\xd8"
+        said = c.post("/ask", json={"text": "remember this as the door"}).json()["speak"]
+        assert "door" in said[0]["text"] and c.get("/state").json()["things"][0]["place"]
+        c.post("/reset")
+        assert c.get("/cloud").json() == [] and c.get("/state").json()["things"] == []

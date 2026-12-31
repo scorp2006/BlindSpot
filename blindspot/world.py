@@ -28,14 +28,14 @@ class SpaceMap:
         for mask, step, cap in ((np.abs(h) < 0.10, -1, 8), ((h > 0.18) & (h < 1.9), 1, 8)):
             cells, n = np.unique(np.floor(pts[mask][:, [0, 2]] / CELL).astype(int), axis=0,
                                  return_counts=True)
-            for c, k in zip(map(tuple, cells), n):
+            for c, k in zip(map(tuple, cells.tolist()), n):
                 if k >= 2:
                     self.grid[c] = int(np.clip(self.grid.get(c, 0) + step, -cap, cap))
         if len(self.voxels) < max_voxels:
             keys, first = np.unique(np.floor(pts / VOXEL).astype(int), axis=0, return_index=True)
             col = bgr[first].astype(int)
             packed = (col[:, 2] << 16) | (col[:, 1] << 8) | col[:, 0]
-            self.voxels.update(zip(map(tuple, keys), packed.tolist()))
+            self.voxels.update(zip(map(tuple, keys.tolist()), packed.tolist()))
 
     def blocked(self):
         return {c for c, v in self.grid.items() if v >= 2}
