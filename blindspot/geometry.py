@@ -26,6 +26,13 @@ def backproject(depth, K, stride=4):
     return pts, v, u
 
 
+def clean_edges(depth, limit=0.06):
+    """Mask of pixels away from depth jumps, where depth smears between objects."""
+    k = np.ones((5, 5), np.uint8)
+    d = depth.astype(np.float32)
+    return (cv2.dilate(d, k) - cv2.erode(d, k)) < limit * d
+
+
 def apply(T, pts):
     return pts @ T[:3, :3].T + T[:3, 3]
 
@@ -122,9 +129,9 @@ class Odometry:
         Tcw[:3, :3], Tcw[:3, 3] = cv2.Rodrigues(rvec)[0], tvec.ravel()
         return np.linalg.inv(Tcw), obj[inl], img[inl]
 
-    def update(self, gray, depth):
+    def update(self, gray, depth, metric=False):
         """Returns (tracked, scale). Multiply this frame's depth by scale to
-        keep it consistent with the map."""
+        keep it consistent with the map. metric: depth is already true to scale."""
         kps, desc = self.orb.detectAndCompute(gray, None)
         if self.ref is None:
             self._add_keyframe(kps, desc, depth)
@@ -155,7 +162,7 @@ class Odometry:
         z_true = apply(np.linalg.inv(self.T), obj)[:, 2]
         z_pred = depth[img[:, 1].astype(int), img[:, 0].astype(int)]
         ok = z_pred > 0.1
-        scale = float(np.clip(np.median(z_true[ok] / z_pred[ok]), 0.6, 1.6)) if ok.sum() > 8 else 1.0
+        scale = float(np.clip(np.median(z_true[ok] / z_pred[ok]), 0.6, 1.6)) if ok.sum() > 8 and not metric else 1.0
         rel = np.linalg.inv(self.ref["T"]) @ self.T
         turned = math.acos(np.clip((np.trace(rel[:3, :3]) - 1) / 2, -1, 1))
         if len(obj) < 60 or np.linalg.norm(rel[:3, 3]) > 0.4 or turned > math.radians(18):

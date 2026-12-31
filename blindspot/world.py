@@ -13,17 +13,18 @@ import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-VOXEL, CELL = 0.05, 0.10
+VOXEL, CELL = 0.02, 0.10
 MOVING = {"person", "dog", "cat", "bird", "car", "bicycle", "motorcycle", "bus", "truck"}
 
 
 class SpaceMap:
     def __init__(self):
-        self.voxels = {}    # (x,y,z) -> packed rgb
+        self.seen = {}      # voxel -> times observed
+        self.voxels = []    # confirmed voxels: (x, y, z, rgb), in order of discovery
         self.grid = {}      # (cx,cz) -> evidence; positive blocked, negative floor
         self.floor_y = 1.3
 
-    def add(self, pts, bgr, max_voxels=60000):
+    def add(self, pts, bgr, max_voxels=250000):
         h = self.floor_y - pts[:, 1]
         for mask, step, cap in ((np.abs(h) < 0.10, -1, 8), ((h > 0.18) & (h < 1.9), 1, 8)):
             cells, n = np.unique(np.floor(pts[mask][:, [0, 2]] / CELL).astype(int), axis=0,
@@ -32,10 +33,17 @@ class SpaceMap:
                 if k >= 2:
                     self.grid[c] = int(np.clip(self.grid.get(c, 0) + step, -cap, cap))
         if len(self.voxels) < max_voxels:
-            keys, first = np.unique(np.floor(pts / VOXEL).astype(int), axis=0, return_index=True)
-            col = bgr[first].astype(int)
-            packed = (col[:, 2] << 16) | (col[:, 1] << 8) | col[:, 0]
-            self.voxels.update(zip(map(tuple, keys.tolist()), packed.tolist()))
+            q = np.floor(pts / VOXEL).astype(np.int64) + (1 << 20)
+            keys, inv, n = np.unique((q[:, 0] << 42) | (q[:, 1] << 21) | q[:, 2],
+                                     return_inverse=True, return_counts=True)
+            col = np.stack([np.bincount(inv, bgr[:, c]) / n for c in (2, 1, 0)], 1).astype(int)
+            packed = (col[:, 0] << 16) | (col[:, 1] << 8) | col[:, 2]
+            seen, low = self.seen, (1 << 21) - 1
+            for k, c in zip(keys.tolist(), packed.tolist()):
+                times = seen[k] = seen.get(k, 0) + 1
+                if times == 3:      # a depth glitch rarely lands in one spot 3 times
+                    self.voxels.append(((k >> 42) - (1 << 20), ((k >> 21) & low) - (1 << 20),
+                                        (k & low) - (1 << 20), c))
 
     def blocked(self):
         return {c for c, v in self.grid.items() if v >= 2}

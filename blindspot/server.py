@@ -95,8 +95,8 @@ def state():
 
 
 @app.get("/cloud")
-def cloud():
-    return session.cloud()
+def cloud(since: int = 0):
+    return Response(session.cloud(max(0, since)), media_type="application/octet-stream")
 
 
 @app.get("/view.jpg")

@@ -50,7 +50,8 @@ class SpeechPolicy:
         fresh = known is None or now - known[0] > config.ALERT_FORGET_S
         closer = known is not None and hazard.dist < 0.55 * known[1]
         if not fresh and not closer:
-            known[0] = now
+            # Backing off re-arms the close-up warning for the next approach.
+            known[0], known[1] = now, max(known[1], hazard.dist)
             return None
         self._alerted[hazard.label] = [now, hazard.dist]
         self._handled[hazard.label] = now

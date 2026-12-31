@@ -213,11 +213,30 @@ def test_app_end_to_end(monkeypatch):
         assert c.post("/frame", content=b"junk").status_code == 400
         for _ in range(4):
             assert c.post("/frame", content=jpg).json()["tracked"]
-        cloud, state = c.get("/cloud").json(), c.get("/state").json()
-        assert len(cloud) > 400 and len(cloud) % 4 == 0
+        cloud, state = np.frombuffer(c.get("/cloud").content, np.int32).reshape(-1, 4), c.get("/state").json()
+        assert len(cloud) > 400 and abs(np.percentile(cloud[:, 1], 5) * state["voxel"]) < 0.1
+        assert len(c.get(f"/cloud?since={len(cloud) - 5}").content) == 5 * 16
         assert state["live"] and abs(state["pose"][1] - 1.3) < 0.1
         assert c.get("/view.jpg").content[:2] == b"\xff\xd8"
         said = c.post("/ask", json={"text": "remember this as the door"}).json()["speak"]
         assert "door" in said[0]["text"] and c.get("/state").json()["things"][0]["place"]
         c.post("/reset")
-        assert c.get("/cloud").json() == [] and c.get("/state").json()["things"] == []
+        assert c.get("/cloud").content == b"" and c.get("/state").json()["things"] == []
+
+
+def test_next_obstacle_after_a_close_one_still_warns():
+    c = Clock(); p = SpeechPolicy(c)
+    assert p.alert(Hazard("obstacle", 1.3))
+    assert p.alert(Hazard("obstacle", 0.6)).startswith("Stop!")
+    assert p.alert(Hazard("obstacle", 1.3)) is None         # no chatter on backing off
+    assert p.alert(Hazard("obstacle", 0.65)).startswith("Stop!")
+
+
+def test_route_keeps_its_distance_but_still_uses_a_doorway():
+    free = {(x, z) for x in range(-20, 21) for z in range(0, 31)}
+    post = {(0, 15)}
+    path = plan((0.05, 0, 0.05), (0.05, 0, 3.0), post, free)
+    assert min(math.dist(c, (0, 15)) for c in path) > 5
+    wall = {(x, 15) for x in range(-20, 21) if abs(x) > 4}      # a 0.9 m door
+    path = plan((0.05, 0, 0.05), (0.05, 0, 3.0), wall, free)
+    assert path and all(abs(x) <= 4 for x, z in path if z == 15)

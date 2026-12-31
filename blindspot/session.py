@@ -6,11 +6,11 @@ import cv2
 import numpy as np
 
 from blindspot import brain, config
-from blindspot.geometry import (Odometry, align_to_gravity, apply, backproject, fit_floor,
+from blindspot.geometry import (Odometry, align_to_gravity, apply, backproject, clean_edges, fit_floor,
                                 intrinsics, yaw)
 from blindspot.navigator import Navigator
 from blindspot.policy import Hazard, SpeechPolicy
-from blindspot.world import MOVING, ObjectMemory, SpaceMap, bearing, flat_distance, side, steps
+from blindspot.world import MOVING, VOXEL, ObjectMemory, SpaceMap, bearing, flat_distance, side, steps
 
 
 def ago(s):
@@ -77,8 +77,9 @@ class Session:
             now = self.clock()
             if self.frames and now - self.last_frame > config.IDLE_RESET_S:
                 self.reset()
-            if self.K is not None and self.frame.shape != bgr.shape:   # phone was rotated
+            if self.K is not None and self.frame.shape != bgr.shape:
                 self.reset()
+                self._say("answer", "The screen turned, so I'm learning the space again.")
             self.last_frame, self.frame = now, bgr
             self.frames += 1
             if self.K is None:
@@ -88,10 +89,9 @@ class Session:
             depth = self._track(gray, depth, dets)
             T = self._pose()
             pts, v, u = backproject(depth, self.K)
-            near = (pts[:, 2] > 0.25) & (pts[:, 2] < 5)
             world = apply(T, pts)
             self._moving(gray)
-            self._remember(dets, depth, world, near, v, u, bgr)
+            self._remember(dets, depth, bgr)
             self.hazard = self._find_hazard(dets, pts, world, v, u)
             self._speak(bgr)
 
@@ -112,12 +112,19 @@ class Session:
             if floor is not None:
                 T0[:3, :3], self.map.floor_y = align_to_gravity(floor[0]), floor[1]
             self.odo = Odometry(self.K, T0)
+        else:
+            # The floor is a ruler: without it, scale drifts as the user turns
+            # and open floor ends up in the map as a raised obstacle.
+            floor = fit_floor(depth, self.K)
+            fix = (self.map.floor_y - self.odo.T[1, 3]) / floor[1] if floor else 0
+            floor = floor if 0.75 < fix < 1.33 else None    # else it is a table, not the floor
+            depth = depth * fix if floor else depth
         # Features on people move with them, which would drag the camera pose.
         d = depth.copy()
         for x in dets:
             if x.label in MOVING:
                 d[x.mask] = 0
-        self.tracked, scale = self.odo.update(gray, d)
+        self.tracked, scale = self.odo.update(gray, d, metric=floor is not None)
         if self.start is None and self.tracked:
             self.start = self.odo.T[:3, 3].copy()
         return depth * scale
@@ -136,7 +143,7 @@ class Session:
             self._pose_hist = []
             self.moving = diff > 9
 
-    def _remember(self, dets, depth, world, near, v, u, bgr):
+    def _remember(self, dets, depth, bgr):
         T = self._pose()
         for d in dets:
             core = cv2.erode(d.mask.astype(np.uint8), np.ones((5, 5))) > 0
@@ -154,8 +161,10 @@ class Session:
         for d in dets:
             if d.label in MOVING:
                 still &= ~d.mask
-        keep = near & still[v, u]
-        self.map.add(world[keep], bgr[v[keep], u[keep]])
+        still &= clean_edges(depth)
+        pts, v, u = backproject(depth, self.K, 2)
+        keep = (pts[:, 2] > 0.25) & (pts[:, 2] < 4.5) & still[v, u]
+        self.map.add(apply(T, pts[keep]), bgr[v[keep], u[keep]])
         p = self.odo.T[[0, 2], 3].round(2).tolist()
         if not self.trail or np.hypot(p[0] - self.trail[-1][0], p[1] - self.trail[-1][1]) > 0.1:
             self.trail.append(p)
@@ -266,7 +275,7 @@ class Session:
             if self.frames and now - self.last_frame > config.IDLE_RESET_S:
                 self.reset()
             return dict(
-                live=live, tracked=self.tracked, moving=bool(self.moving), frames=self.frames,
+                live=live, generation=self.generation, voxel=VOXEL, tracked=self.tracked, moving=bool(self.moving), frames=self.frames,
                 vlm_calls=self.vlm_calls, vlm_ready=bool(config.VLM_KEY),
                 next_scene=max(0, round(config.SCENE_EVERY_S - (now - self.policy.last_scene))),
                 hazard=self.hazard and dict(label=self.hazard.label, dist=round(self.hazard.dist, 2)),
@@ -280,11 +289,13 @@ class Session:
                                                          round(float(t.pos[2]), 2)])
                         for t in self.memory.known()])
 
-    def cloud(self):
-        """Voxels as flat ints: x, height, z (in voxels), rgb."""
+    def cloud(self, since=0):
+        """Voxels found after the first `since`, as int32 rows: x, height, z, rgb."""
         with self.lock:
-            fy = int(round(self.map.floor_y / 0.05))
-            return [n for (x, y, z), c in self.map.voxels.items() for n in (x, fy - y, z, c)]
+            fy, new = int(round(self.map.floor_y / VOXEL)), self.map.voxels[since:]
+        a = np.array(new, np.int32).reshape(-1, 4)
+        a[:, 1] = fy - a[:, 1]
+        return a.tobytes()
 
     def view(self):
         """Latest frame with detections drawn, as JPEG bytes."""

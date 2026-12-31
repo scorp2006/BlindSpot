@@ -9,6 +9,8 @@ from blindspot import config
 from blindspot.world import CELL, bearing, flat_distance, steps
 
 INFLATE = 3             # cells kept clear around obstacles (0.3 m)
+COMFORT = 6             # up to here (0.6 m) allowed but avoided: tracking drifts a little
+NEAR_COST = 4.0
 UNKNOWN_COST = 3.0      # prefer floor we have actually seen
 MAX_EXPAND = 30000
 
@@ -17,14 +19,16 @@ def cell(p):
     return int(math.floor(p[0] / CELL)), int(math.floor(p[2] / CELL))
 
 
-def plan(start, goal, blocked, free):
+def plan(start, goal, blocked, free, clearance=INFLATE):
     """A* from start to goal (world points). List of cells, or None."""
     s, g = cell(start), cell(goal)
-    disc = [(i, j) for i in range(-INFLATE, INFLATE + 1) for j in range(-INFLATE, INFLATE + 1)
-            if i * i + j * j <= INFLATE * INFLATE]
+    def grow(cells, n):
+        disc = [(i, j) for i in range(-n, n + 1) for j in range(-n, n + 1) if i * i + j * j <= n * n]
+        return {(x + i, z + j) for x, z in cells for i, j in disc}
+
     # The target object is itself an obstacle, and the user may stand near one.
     core = {c for c in blocked if math.dist(c, g) > 6 and math.dist(c, s) > 2}
-    walls = {(x + i, z + j) for x, z in core for i, j in disc}
+    walls, near = grow(core, clearance), grow(core, COMFORT)
     walls -= {c for c in walls - core if math.dist(c, s) <= 4}
     walls.discard(s)
 
@@ -48,7 +52,8 @@ def plan(start, goal, blocked, free):
             for j in (-1, 0, 1):
                 n = (c[0] + i, c[1] + j)
                 if (i or j) and n not in walls and n not in done:
-                    new = cost[c] + math.hypot(i, j) * (1.0 if n in free else UNKNOWN_COST)
+                    new = cost[c] + math.hypot(i, j) * (
+                        (1.0 if n in free else UNKNOWN_COST) + (NEAR_COST if n in near else 0))
                     if new < cost.get(n, 1e18):
                         cost[n], came[n] = new, c
                         heapq.heappush(heap, (new + h(n), n))
@@ -104,7 +109,9 @@ class Navigator:
             return f"You have arrived. The {name} is {way}."
         if now - self._planned >= self.REPLAN_S:
             self._planned = now
-            self.path = plan(T[:3, 3], self.target, space.blocked(), space.free()) or []
+            at = T[:3, 3], self.target, space.blocked(), space.free()
+            # Noisy depth narrows real gaps, so try a tighter fit before giving up.
+            self.path = plan(*at) or plan(*at, clearance=INFLATE - 1) or []
         if not self.path:
             return self._say("none", "I can't see a clear way yet. Please stop and look around slowly.")
         here = np.array([T[0, 3], 0, T[2, 3]])
