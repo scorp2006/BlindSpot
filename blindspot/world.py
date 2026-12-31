@@ -118,7 +118,7 @@ class ObjectMemory:
                 if cost[i, j] >= 9:
                     continue
                 d, t = dets[i], pool[j]
-                moved = cost[i, j] >= 2
+                moved = bool(cost[i, j] >= 2)     # a numpy bool cannot be saved as JSON
                 t.moved = moved or t.moved
                 t.pos = d.pos.copy() if moved else 0.8 * t.pos + 0.2 * d.pos
                 emb = 0.9 * t.emb + 0.1 * d.emb

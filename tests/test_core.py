@@ -48,6 +48,50 @@ def test_scene_goes_out_once_per_30s_and_only_without_obstacles():
     assert not p.scene_due(None, navigating=True)
 
 
+def test_alerts_delay_the_scene_look_but_do_not_starve_it():
+    c = Clock(); p = SpeechPolicy(c); fired = 0
+    for i in range(120):
+        c.t += 1
+        if i % 10 == 0:
+            p.alert(Hazard(f"thing{i}", 1.0))
+        if p.scene_due(None):
+            fired += 1; p.scene_reply("", p.epoch)
+    assert fired >= 3
+
+
+def test_vlm_speaks_only_when_a_second_check_agrees():
+    def say(*replies):
+        left = list(replies)
+        return brain.look(None, call=lambda *a: left.pop(0)), left
+    wave = '{"kind": "friendly", "sentence": "A child is waving at you."}'
+    assert say('{"kind": "ordinary", "sentence": ""}')[0]["say"] == ""
+    assert say(wave, '{"true": true, "needed": true}')[0]["say"] == "A child is waving at you."
+    assert say(wave, '{"true": false, "needed": true}')[0]["say"] == ""
+    assert say(wave, "I think so")[0]["say"] == "" and say("Nothing new to report.")[0]["say"] == ""
+    c = Clock(); p = SpeechPolicy(c); p.alert(Hazard("person", 1.0))
+    assert p.scene_reply("A person is waving at you.", p.epoch, "friendly")
+    assert p.scene_reply("A person stands there.", p.epoch, "useful") is None
+
+
+def test_alert_names_a_side_only_where_floor_was_seen():
+    from blindspot.session import Session
+    s = Session(None)
+    s.map.grid = {(x, z): -3 for x in range(-12, -2) for z in range(0, 20)}
+    assert s._way_out(pose(), 0.0, 1.0) == "left"
+    s.map.grid.update({(-7, z): 4 for z in range(0, 20)})
+    assert s._way_out(pose(), 0.0, 1.0) == ""
+    assert Hazard("chair", 0.5, way="left").text() == "Stop! A chair ahead. Your left looks clear."
+
+
+def test_a_moved_object_can_still_be_saved():
+    c = Clock(); m = ObjectMemory(c)
+    d = lambda x: NS(label="bag", pos=np.array([x, 0, 1.0]), emb=unit(1, 0), box=(0, 0, 5, 5))
+    for _ in range(3):
+        m.observe([d(0)])
+    c.t += 5; m.observe([d(3)])
+    assert m.things[0].moved is True and json.dumps(m.things[0].moved)
+
+
 def test_alert_cancels_reply_in_flight_and_vlm_stays_off_the_topic():
     c = Clock(); p = SpeechPolicy(c)
     c.t += 31

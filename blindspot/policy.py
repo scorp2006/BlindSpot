@@ -3,7 +3,8 @@
 1. An obstacle alert is instant, local, and interrupts any other speech.
 2. Once alerted, the VLM may not bring that object up again unprompted, and a
    scene description already on its way when the alert fired is thrown away.
-3. Without obstacles, the VLM gets one frame per SCENE_EVERY_S.
+3. The VLM gets one frame per SCENE_EVERY_S, held back while an obstacle is near.
+   It speaks only if it finds something worth saying and a second check agrees.
 4. A question always gets a frame and an answer.
 """
 import re
@@ -19,6 +20,7 @@ class Hazard:
     dist: float
     bearing: float = 0.0
     head_height: bool = False
+    way: str = ""                   # side the map shows as walkable
 
     def text(self):
         art = "an" if self.label[0] in "aeiou" else "a"
@@ -29,8 +31,9 @@ class Hazard:
         else:
             way = f"ahead, on your {'right' if self.bearing > 0 else 'left'}"
         if self.head_height or self.dist < 0.8:
-            return f"Stop! {art.capitalize()} {self.label} {way}."
-        return f"Careful, {art} {self.label} {way}."
+            out = f"Your {self.way} looks clear." if self.way else "Turn slowly to find a way."
+            return f"Stop! {art.capitalize()} {self.label} {way}. {out}"
+        return f"Careful, {art} {self.label} {way}." + (f" Your {self.way} looks clear." if self.way else "")
 
 
 class SpeechPolicy:
@@ -38,6 +41,7 @@ class SpeechPolicy:
         self.clock = clock
         self.epoch = 0                  # bumped to invalidate scene replies in flight
         self.last_scene = clock()       # so the first description comes after one period
+        self.last_alert = -1e9
         self.scene_busy = False
         self._alerted = {}              # label -> [last time in view, distance alerted at]
         self._handled = {}              # label -> time of alert
@@ -56,14 +60,15 @@ class SpeechPolicy:
         self._alerted[hazard.label] = [now, hazard.dist]
         self._handled[hazard.label] = now
         self.epoch += 1
-        self.last_scene = now
+        self.last_alert = now
         return hazard.text()
 
     def scene_due(self, hazard, navigating=False):
         """True when an unprompted frame should go to the VLM."""
         if hazard is not None or navigating or self.scene_busy:
             return False
-        if self.clock() - self.last_scene < config.SCENE_EVERY_S:
+        # Alerts only delay a look. Restarting the timer kept the VLM silent in a cluttered room.
+        if self.clock() - self.last_scene < config.SCENE_EVERY_S or self.clock() - self.last_alert < 4:
             return False
         self.last_scene, self.scene_busy = self.clock(), True
         return True
@@ -77,11 +82,13 @@ class SpeechPolicy:
         now = self.clock()
         return [k for k, t in self._handled.items() if now - t < config.HANDLED_S]
 
-    def scene_reply(self, text, epoch):
+    def scene_reply(self, text, epoch, kind=""):
         """Filter an unprompted VLM reply. Returns text to speak, or None."""
         self.scene_busy = False
         if epoch != self.epoch or not text:
             return None
+        # Being warned about a person in the way should not hide what that person is doing.
+        off = [k for k in self.handled() if not (k == "person" and kind in ("danger", "disturbing", "friendly"))]
         keep = [s for s in re.split(r"(?<=[.!?])\s+", text)
-                if not any(re.search(rf"\b{re.escape(k)}s?\b", s, re.I) for k in self.handled())]
+                if not any(re.search(rf"\b{re.escape(k)}s?\b", s, re.I) for k in off)]
         return " ".join(keep) or None

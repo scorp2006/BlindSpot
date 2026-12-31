@@ -180,7 +180,7 @@ async function poll() {
     drawTrail(s.trail.map(p => P(p[0], .04, p[1])));
     drawRoute(s.nav ? s.nav.path.map(c => P((c[0] + .5) * .1, .06, (c[1] + .5) * .1)) : []);
     tags.forEach(t => t.e.remove());
-    tags = s.things.map(t => { const e = el('div', 'tag' + (t.place ? ' place' : ''), t.label); box.append(e);
+    tags = s.things.filter(t => t.pos).map(t => { const e = el('div', 'tag' + (t.place ? ' place' : ''), t.label); box.append(e);
       return { e, p: P(t.pos[0], t.place ? .1 : t.pos[1], t.pos[2]) }; });
     const seen = s.things.filter(t => !t.place).reverse().map(t => { const d = el('div', 'thing');
       const pic = el(t.thumb ? 'img' : 'i'); if (t.thumb) { pic.src = 'data:image/jpeg;base64,' + t.thumb; pic.alt = ''; }

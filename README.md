@@ -6,7 +6,7 @@ BlindSpot turns a phone or tablet camera into a guide for blind people. It warns
 - **Remembers objects.** "Where is my bag?" → "I saw your bag 2 minutes ago, about 4 steps away, on your left."
 - **Guides you.** "Take me to the chair", "remember this as the door", "take me back". It plans a route around obstacles and speaks each turn.
 - **Answers questions.** "What does this sign say?" goes to a cloud vision model with the current frame.
-- **Knows when to be quiet.** An alert cuts off any other speech, the same obstacle is not announced again and again, and unprompted descriptions come at most every 30 seconds.
+- **Knows when to be quiet.** An alert cuts off any other speech, the same obstacle is not announced again and again, and it speaks up on its own only when something matters. Every 30 seconds one frame goes to the vision model, which looks for danger, someone in distress, a friendly moment or something useful. A second check must agree before anything is spoken.
 
 > BlindSpot is a prototype. It has not been tested with blind users and does not replace a cane, a guide dog or a sighted guide.
 

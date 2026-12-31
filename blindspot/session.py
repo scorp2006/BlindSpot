@@ -10,7 +10,7 @@ from blindspot.geometry import (Odometry, align_to_gravity, apply, backproject, 
                                 intrinsics, yaw)
 from blindspot.navigator import Navigator
 from blindspot.policy import Hazard, SpeechPolicy
-from blindspot.world import MOVING, VOXEL, ObjectMemory, SpaceMap, bearing, flat_distance, side, steps
+from blindspot.world import CELL, MOVING, VOXEL, ObjectMemory, SpaceMap, bearing, flat_distance, side, steps
 
 
 def ago(s):
@@ -22,8 +22,8 @@ def ago(s):
 
 
 class Session:
-    def __init__(self, perceive, ask=brain.ask, clock=time.time, runs=None):
-        self.perceive, self.ask_vlm, self.clock = perceive, ask, clock
+    def __init__(self, perceive, ask=brain.ask, look=brain.look, clock=time.time, runs=None):
+        self.perceive, self.ask_vlm, self.look, self.clock = perceive, ask, look, clock
         self.runs, self.frames = runs, 0
         self.lock = threading.RLock()
         self.reset()
@@ -79,17 +79,24 @@ class Session:
         """Ask the VLM on a thread so the safety loop never waits for it."""
         gen, epoch, facts = self.generation, self.policy.epoch, self.facts
         handled, recent = self.policy.handled(), self.said[-4:]
+        chat = [f"{'They' if m['kind'] == 'you' else 'You'}: {m['text']}" for m in self.log
+                if m["kind"] in ("you", "answer", "scene") and self.clock() - m["t"] < 120][:6][::-1]
+        chat = chat[:-1]            # the last one is this question
         self.vlm_calls += 1
 
         def work():
             t = time.time()
-            text = self.ask_vlm(frame, facts, question, handled, recent)
+            if question:
+                text, found = self.ask_vlm(frame, facts, question, chat), {}
+            else:
+                found = self.look(frame, facts, handled, recent)
+                text = found["say"]
             with self.lock:
                 if gen != self.generation:
                     return
-                self.note("vlm", question=question, ms=round((time.time() - t) * 1000), reply=text)
+                self.note("vlm", question=question, ms=round((time.time() - t) * 1000), reply=text, **{k: found[k] for k in ("kind", "why") if k in found})
                 if not question:
-                    text = self.policy.scene_reply(text, epoch)
+                    text = self.policy.scene_reply(text, epoch, found["kind"])
                     if text:
                         self.said.append(text)
                 self._say("answer" if question else "scene", text)
@@ -228,7 +235,20 @@ class Session:
             if n > best:
                 label, best = d.label, n
         ang = float(np.degrees(np.arctan2(np.median(lat[front]), dist)))
-        return Hazard(label, dist, ang, bool(np.percentile(h[front], 10) > 1.2))
+        return Hazard(label, dist, ang, bool(np.percentile(h[front], 10) > 1.2), self._way_out(T, a, dist))
+
+    def _way_out(self, T, a, dist):
+        """'left' or 'right' if the map shows open floor beside the obstacle, else ''."""
+        best, side_ = 0.5, ""
+        for name, off in (("left", -0.7), ("right", 0.7)):
+            f, l = np.meshgrid(np.arange(0.2, dist + 0.5, CELL), off + np.arange(-0.3, 0.31, CELL))
+            xs = T[0, 3] + f * np.sin(a) + l * np.cos(a)
+            zs = T[2, 3] + f * np.cos(a) - l * np.sin(a)
+            v = np.array([self.map.grid.get((int(i), int(j)), 0)
+                          for i, j in zip(np.floor(xs / CELL).flat, np.floor(zs / CELL).flat)])
+            if (v >= 1).sum() < 2 and (v < 0).mean() > best:     # seen floor, not just unseen space
+                best, side_ = (v < 0).mean(), name
+        return side_
 
     def _speak(self, bgr):
         warning = self.policy.alert(self.hazard)

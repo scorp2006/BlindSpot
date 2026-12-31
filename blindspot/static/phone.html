@@ -211,15 +211,18 @@ async function ask(text) {
 }
 function listen() {
   if (!SR) { show('talk'); $('text').focus(); return; }
-  if (listening) return;
+  if (listening) { try { rec.stop(); } catch (e) {} return; }   // a second tap finishes the question
   listening = true; hush(); queue = queue.filter(m => m.kind === 'alert'); caption('');
   stopWake();
   const r = rec = new SR(); let got = '', denied = false;
-  r.lang = LANG;
+  r.lang = LANG; r.interimResults = true;                  // keep partial words: Safari may never finish
+  let limit = 0;                                         // starts only once they have spoken: a pause ends the question
   r.onstart = () => { hot = true; mic(); };
-  r.onresult = e => { got = e.results[0][0].transcript; };
+  r.onresult = e => { got = [...e.results].map(x => x[0].transcript).join(' ');
+    clearTimeout(limit); limit = setTimeout(() => { try { r.stop(); } catch (e) {} }, 1600); };
   r.onerror = e => { denied = /not-allowed/.test(e.error); report('question mic', e.error); };
   r.onend = () => {
+    clearTimeout(limit); report('heard', got || 'nothing');
     const cut = !listening; listening = hot = false; mic();
     if (!running) return;
     if (got) ask(got);
@@ -227,7 +230,7 @@ function listen() {
     else if (!cut) say([{ kind: 'answer', text: "I didn't catch that." }]);
     startWake();
   };
-  setTimeout(() => { route('auto'); try { r.start(); } catch (e) { r.onend(); } }, 150);
+  setTimeout(() => { route('play-and-record'); try { r.start(); } catch (e) { r.onend(); } }, 150);
 }
 function stopWake() { clearTimeout(heardTimer); woke = waiting = false; try { wake && wake.abort(); } catch (e) {} mic(); }
 function startWake() {
@@ -248,7 +251,7 @@ function startWake() {
     wake.onerror = e => { if (!/aborted|no-speech/.test(e.error)) report('wake mic', e.error); if (/not-allowed/.test(e.error)) { micOff = true; mic(); } };
     wake.onend = () => { waiting = false; if (!woke) mic(); setTimeout(startWake, 400); };
   }
-  route('auto');
+  route('play-and-record');
   try { wake.start(); } catch (e) {}
 }
 
