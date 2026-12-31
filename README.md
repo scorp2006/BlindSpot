@@ -20,7 +20,8 @@ phone camera ──JPEG──▶ laptop GPU
                          ├─ voxel map + floor grid  live 3D reconstruction
                          ├─ object memory (DINOv2)  which object is which
                          ├─ A* route planner        turn-by-turn directions
-                         └─ speech rules            who may speak, and when
+                         ├─ speech rules            who may speak, and when
+                         └─ Windows voice           speech, sent to the phone as MP3
                                   │
              one frame per 30 s, or per question
                                   ▼
@@ -46,6 +47,8 @@ Put your Nebius key in `.env`. Without it, everything except descriptions and op
 
 The server prints a dashboard link and a phone link, both with an access key. Phones only allow the camera over HTTPS, so in a second terminal run `ngrok http 8000` and open `https://<ngrok address>/phone?k=<key>` on the phone.
 
+Each run is saved in `runs/` on the laptop: the 3D map, the remembered objects, the last camera image and `log.jsonl`, a line-by-line log. Open them under **Past runs** on the dashboard, or delete the folder to remove them. Git ignores it.
+
 Run the tests with `pytest`.
 
 ## Limits
@@ -53,6 +56,7 @@ Run the tests with `pytest`.
 - Distance comes from one camera, so it is an estimate. Calibrate with `BLINDSPOT_DEPTH_SCALE` and `BLINDSPOT_FOV`.
 - Position drifts on long walks, because there is no loop closure. The map lasts for one session.
 - It recognises the 80 COCO object types. Doors are not among them, so save them as places.
+- The laptop voice needs Windows. Elsewhere the phone uses its own.
 - A connection drop stops the alerts. The phone says so out loud.
 
 ## Built during hackmas, and what came before
@@ -62,7 +66,7 @@ BlindSpot v1 existed before this hackathon. It is in this repository's history u
 | | |
 |---|---|
 | **Carried over from v1** | The idea; the phone, laptop and cloud VLM split; YOLO for detection; the wake word; the overall phone and dashboard concept. Some prompt wording is adapted from v1. |
-| **New in v2** | Metric depth, camera tracking, 3D reconstruction, object memory, navigation, depth-based and head-height alerts, saved places, the speech rules, access keys and the tests. The v1 source files were removed and the code was rewritten. |
+| **New in v2** | Metric depth, camera tracking, 3D reconstruction, object memory, navigation, depth-based and head-height alerts, saved places, the speech rules, access keys, saved runs and the tests. The v1 source files were removed and the code was rewritten. |
 
 v2 was written with Claude Code as an AI coding assistant.
 

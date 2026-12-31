@@ -22,13 +22,32 @@ def ago(s):
 
 
 class Session:
-    def __init__(self, perceive, ask=brain.ask, clock=time.time):
+    def __init__(self, perceive, ask=brain.ask, clock=time.time, runs=None):
         self.perceive, self.ask_vlm, self.clock = perceive, ask, clock
+        self.runs, self.frames = runs, 0
         self.lock = threading.RLock()
         self.reset()
 
+    def note(self, event, **data):
+        if self.runs and self.frames:
+            try:
+                self.runs.note(event, **data)
+            except Exception as e:      # a full disk must not stop the warnings
+                print(f"[runs] {type(e).__name__}: {e}")
+
+    def _save(self):
+        if not (self.runs and self.frames):
+            return None
+        try:
+            return self.runs.finish(self._snapshot(), self.cloud(), self.view())
+        except Exception as e:
+            print(f"[runs] could not save: {type(e).__name__}: {e}")
+            return None
+
     def reset(self):
+        """Start fresh. The run that just ended is saved; returns its id."""
         with self.lock:
+            saved = self._save()
             self.generation = getattr(self, "generation", 0) + 1
             self.map, self.memory = SpaceMap(), ObjectMemory(self.clock)
             self.nav, self.policy = Navigator(self.clock), SpeechPolicy(self.clock)
@@ -38,6 +57,8 @@ class Session:
             self.outbox, self.said, self.log, self.trail = [], [], [], []
             self.dets, self.facts, self.hazard = [], "", None
             self._floor_tries, self._prev, self._pose_hist, self._hazard_hist = 0, None, [], []
+            self._logged = 0.0
+            return saved
 
     # ---------------------------------------------------------------- speech
     def _say(self, kind, text, interrupt=False):
@@ -46,7 +67,8 @@ class Session:
         if interrupt:       # nothing older may play after an alert, except answers
             self.outbox = [m for m in self.outbox if m["kind"] == "answer"]
         self.outbox.append(dict(kind=kind, text=text, interrupt=interrupt))
-        self.log = ([dict(kind=kind, text=text, t=self.clock())] + self.log)[:30]
+        self.log = ([dict(kind=kind, text=text, t=self.clock())] + self.log)[:100]
+        self.note("say", kind=kind, text=text)
 
     def drain(self):
         with self.lock:
@@ -60,10 +82,12 @@ class Session:
         self.vlm_calls += 1
 
         def work():
+            t = time.time()
             text = self.ask_vlm(frame, facts, question, handled, recent)
             with self.lock:
                 if gen != self.generation:
                     return
+                self.note("vlm", question=question, ms=round((time.time() - t) * 1000), reply=text)
                 if not question:
                     text = self.policy.scene_reply(text, epoch)
                     if text:
@@ -73,6 +97,7 @@ class Session:
 
     # ---------------------------------------------------------------- frames
     def on_frame(self, bgr):
+        t = time.time()
         with self.lock:
             now = self.clock()
             if self.frames and now - self.last_frame > config.IDLE_RESET_S:
@@ -94,6 +119,12 @@ class Session:
             self._remember(dets, depth, bgr)
             self.hazard = self._find_hazard(dets, pts, world, v, u)
             self._speak(bgr)
+            if now - self._logged >= 1:
+                self._logged = now
+                self.note("frame", n=self.frames, ms=round((time.time() - t) * 1000), size=bgr.shape[1::-1],
+                          tracked=self.tracked, moving=bool(self.moving), seen=self.facts,
+                          hazard=self.hazard and f"{self.hazard.label} {self.hazard.dist:.1f} m",
+                          things=len(self.memory.known()), voxels=len(self.map.voxels), nav=self.nav.name)
 
     def _pose(self):
         if self.odo is not None:
@@ -211,7 +242,8 @@ class Session:
     def on_question(self, text):
         with self.lock:
             self.policy.question_asked()
-            self.log = ([dict(kind="you", text=text, t=self.clock())] + self.log)[:30]
+            self.log = ([dict(kind="you", text=text, t=self.clock())] + self.log)[:100]
+            self.note("question", text=text)
             name, x = brain.intent(text)
             reply = getattr(self, f"_do_{name}")(x) if name else None
             if reply:
@@ -270,10 +302,14 @@ class Session:
     # ------------------------------------------------------------- dashboard
     def state(self):
         with self.lock:
+            if self.frames and self.clock() - self.last_frame > config.IDLE_RESET_S:
+                self.reset()
+            return self._snapshot()
+
+    def _snapshot(self):
+        with self.lock:
             now, T = self.clock(), self._pose()
             live = self.frames > 0 and now - self.last_frame < 3
-            if self.frames and now - self.last_frame > config.IDLE_RESET_S:
-                self.reset()
             return dict(
                 live=live, generation=self.generation, voxel=VOXEL, tracked=self.tracked, moving=bool(self.moving), frames=self.frames,
                 vlm_calls=self.vlm_calls, vlm_ready=bool(config.VLM_KEY),

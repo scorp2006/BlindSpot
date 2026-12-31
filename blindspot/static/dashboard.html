@@ -72,6 +72,13 @@
   #log li:first-child { border: 0; }
   #log b { display: block; font-size: 13px; font-weight: 600; color: var(--dim); }
   #log .alert b { color: var(--red); } #log .you b { color: var(--blue); }
+  #runs { display: none; } body[data-view=runs] #runs { display: flex; grid-area: 1 / 1 / -1 / -1; }
+  #runlist { overflow: auto; padding: 4px 22px 18px; }
+  #runlist button { display: grid; grid-template-columns: 190px 90px 120px 1fr; gap: 16px; width: 100%; padding: 16px 0; border: 0;
+    border-top: 1px solid var(--line); background: none; color: var(--dim); font: inherit; text-align: left; cursor: pointer; }
+  #runlist button:hover { color: var(--ink); } #runlist b { color: var(--ink); }
+  #facts, #back { white-space: nowrap; }
+  #back { height: 36px; padding: 0 16px; border: 0; border-radius: 99px; background: var(--ink); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
   .none { color: var(--dim); grid-column: 1 / -1; }
   @media (max-width: 1000px) {
     body { height: auto; min-height: 100vh; }
@@ -92,25 +99,42 @@
     <button data-to="map"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg>3D map</button>
     <button data-to="objects"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>Objects</button>
     <button data-to="talk"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H10l-5 4v-4H4z"/></svg>Conversation</button>
+    <button data-to="runs"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4l3 2"/></svg>Past runs</button>
   </nav>
-  <div id="facts">Connecting</div>
+  <div id="facts"><span id="fact">Connecting</span><button id="back" hidden>Back to live</button></div>
 </header>
 <main>
-  <section class="card dark" id="live"><h2>Live feed</h2><div class="wait" id="wait">Open the camera link and tap Start.</div>
+  <section class="card dark" id="live"><h2 id="feedname">Live feed</h2><div class="wait" id="wait">Open the camera link and tap Start, or open Past runs.</div>
     <img id="view" alt="Live camera view with detected objects"></section>
   <section class="card dark" id="map"><h2>3D detection</h2><div id="alert" role="status"></div></section>
-  <section class="card" id="now"><h2>Path ahead</h2><div id="big">No camera</div><div id="chip">Waiting</div>
+  <section class="card" id="now"><h2 id="nowname">Path ahead</h2><div id="big">No camera</div><div id="chip">Waiting</div>
     <dl><div><dt>Position</dt><dd id="pos">–</dd></div><div><dt>Movement</dt><dd id="mov">–</dd></div>
       <div><dt>Next description</dt><dd id="nxt">–</dd></div></dl></section>
   <section class="card" id="objects"><h2>Remembered objects</h2><div id="things"></div></section>
   <section class="card" id="talk"><h2>Conversation</h2><ul id="log"></ul></section>
+  <section class="card" id="runs"><h2>Past runs</h2><div id="runlist"></div></section>
 </main>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'orbit';
 const $ = id => document.getElementById(id), box = $('map');
-document.querySelectorAll('nav button').forEach(b => b.onclick = () => { document.body.dataset.view = b.dataset.to;
-  document.querySelectorAll('nav button').forEach(x => x.setAttribute('aria-current', x === b)); });
+function show(to) { document.body.dataset.view = to; if (to === 'runs') listRuns();
+  document.querySelectorAll('nav button').forEach(x => x.setAttribute('aria-current', x.dataset.to === to)); }
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => show(b.dataset.to));
+
+let run = '';                              // a saved run's id, or '' for live
+const q = () => run ? 'run=' + run : '';
+const when = id => new Date(id.slice(0, 10) + 'T' + id.slice(11, 19).replaceAll('-', ':'))
+  .toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+const long = s => s < 60 ? s + ' s' : Math.floor(s / 60) + ' min ' + s % 60 + ' s';
+$('back').onclick = () => { run = ''; };
+async function listRuns() {
+  const list = await (await fetch('/runs')).json();
+  $('runlist').replaceChildren(...list.length ? list.map(r => { const b = el('button'), kinds = [...new Set(r.things)];
+    b.append(el('b', '', when(r.id)), el('span', '', long(r.seconds)), el('span', '', r.alerts + (r.alerts === 1 ? ' warning' : ' warnings')),
+      el('span', '', kinds.length ? 'Remembered: ' + kinds.join(', ') : 'No objects remembered'));
+    b.onclick = () => { run = r.id; show('home'); }; return b; }) : [el('div', 'none', 'Each run is saved here when you tap End.')]);
+}
 
 const P = (x, h, z) => new THREE.Vector3(x, h, -z);      // world -> three.js
 const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(55, 1, .05, 100);
@@ -136,15 +160,19 @@ const cap = s => s[0].toUpperCase() + s.slice(1);
 
 async function poll() {
   try {
-    const r = await fetch('/state'); if (!r.ok) throw new Error(r.status);
-    const s = await r.json(); latest = s.generation; voxel = s.voxel;
-    $('facts').textContent = s.live ? 'Camera connected' : 'Waiting for the camera'; $('facts').className = s.live ? 'live' : '';
+    const id = run, r = await fetch('/state?' + q()); if (!r.ok) throw new Error(r.status);
+    const s = await r.json(); if (id !== run) return setTimeout(poll, 0);
+    if (run) { s.live = s.hazard = s.nav = null; }
+    latest = run || s.generation; voxel = s.voxel;
+    $('back').hidden = !run; $('feedname').textContent = run ? 'Last view' : 'Live feed'; $('nowname').textContent = run ? 'This run' : 'Path ahead';
+    $('fact').textContent = run ? 'Run from ' + when(run) : s.live ? 'Camera connected' : 'Waiting for the camera'; $('facts').className = s.live ? 'live' : '';
     const hz = s.live && s.hazard;
     $('big').textContent = !s.live ? 'No camera' : hz ? hz.dist.toFixed(1) + ' m' : 'No alert';
     $('chip').textContent = !s.live ? 'Waiting' : hz ? cap(hz.label) + ' ahead' : 'Watching'; $('chip').className = hz ? 'hot' : '';
     $('pos').textContent = !s.live ? '–' : s.tracked ? 'Tracking' : 'Finding';
     $('mov').textContent = !s.live ? '–' : s.moving ? 'Walking' : 'Still';
-    $('nxt').textContent = !s.vlm_ready ? 'Key missing' : s.live ? s.next_scene + ' s' : '–';
+    if (run) { $('big').textContent = long(s.seconds); $('chip').textContent = s.log.filter(m => m.kind === 'alert').length + ' warnings'; }
+    $('nxt').textContent = run ? '–' : !s.vlm_ready ? 'Key missing' : s.live ? s.next_scene + ' s' : '–';
     $('alert').textContent = hz ? cap(hz.label) + ', ' + hz.dist.toFixed(1) + ' m' : s.nav ? 'Guiding to ' + s.nav.name : '';
     $('alert').className = hz ? 'hot' : '';
     const [x, h, z, yaw] = s.pose; user.position.copy(P(x, .2, z)); user.rotation.y = -yaw;
@@ -156,13 +184,14 @@ async function poll() {
       return { e, p: P(t.pos[0], t.place ? .1 : t.pos[1], t.pos[2]) }; });
     const seen = s.things.filter(t => !t.place).reverse().map(t => { const d = el('div', 'thing');
       const pic = el(t.thumb ? 'img' : 'i'); if (t.thumb) { pic.src = 'data:image/jpeg;base64,' + t.thumb; pic.alt = ''; }
-      d.append(pic, el('div', '', cap(t.label)), el('small', '', t.moved ? 'Moved, ' + t.ago : 'Seen ' + t.ago)); return d; });
-    $('things').replaceChildren(...seen.length ? seen : [el('div', 'none', 'Objects appear here once the camera has seen them a few times.')]);
+      d.append(pic, el('div', '', cap(t.label)), el('small', '', run ? (t.moved ? 'Moved' : 'Remembered') : t.moved ? 'Moved, ' + t.ago : 'Seen ' + t.ago)); return d; });
+    $('things').replaceChildren(...seen.length ? seen : [el('div', 'none', run ? 'No objects were remembered in this run.' : 'Objects appear here once the camera has seen them a few times.')]);
     const said = s.log.map(m => { const li = el('li', m.kind); li.append(el('b', '', NAMES[m.kind]), m.text); return li; });
     $('log').replaceChildren(...said.length ? said : [el('li', 'none', 'Everything BlindSpot says or hears appears here.')]);
-    $('wait').hidden = s.live;
-    if (s.live) $('view').src = '/view.jpg?t=' + Date.now(); else $('view').removeAttribute('src');
-  } catch (e) { $('facts').textContent = 'Server not reachable'; $('facts').className = ''; }
+    $('wait').hidden = s.live || !!run;
+    const src = run ? '/view.jpg?' + q() : s.live ? '/view.jpg?t=' + Date.now() : '';
+    if (src) { if ($('view').getAttribute('src') !== src) $('view').src = src; } else $('view').removeAttribute('src');
+  } catch (e) { $('fact').textContent = 'Server not reachable'; $('facts').className = ''; }
   setTimeout(poll, 350);
 }
 let have = 0, gen = -1, latest = -2;       // only new points travel
@@ -173,7 +202,8 @@ cloud.geometry.setDrawRange(0, 0);
 async function points() {
   try {
     if (gen !== latest) { gen = latest; have = 0; }
-    const a = new Int32Array(await (await fetch('/cloud?since=' + have)).arrayBuffer());
+    if (run && have) return setTimeout(points, 300);       // a saved map never grows
+    const a = new Int32Array(await (await fetch('/cloud?since=' + have + '&' + q())).arrayBuffer());
     const n = Math.min(a.length / 4, MAX - have), c = new THREE.Color();
     if (gen === latest) {
       for (let i = 0; i < n; i++) {

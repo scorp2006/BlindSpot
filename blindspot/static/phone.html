@@ -30,20 +30,20 @@
   /* Once running, the whole camera view is the ask button. */
   #main { position: fixed; z-index: 1; inset: 0; background: none; color: transparent; font-size: 0; }
   #main:focus-visible { outline-offset: -8px; }
-  #main.start { inset: auto; z-index: 3; left: 50%; bottom: calc(var(--bottom) + 100px); transform: translateX(-50%);
-    width: min(420px, calc(100% - 32px)); height: 84px; border-radius: 99px; background: #fff; color: var(--ink); font-size: 26px; font-weight: 700; }
   #caption { left: 50%; bottom: calc(var(--bottom) + 100px); transform: translateX(-50%); z-index: 2; width: max-content;
     max-width: min(680px, calc(100% - 32px)); max-height: 34vh; overflow: auto; padding: 14px 24px; border-radius: 28px;
     font-size: 22px; text-align: center; }
-  #main.start ~ #caption { bottom: calc(var(--bottom) + 200px); }
   #caption.alert { background: var(--red); color: #fff; font-size: 26px; font-weight: 700; }
   #caption:empty { display: none; }
 
-  nav.pill { left: 50%; bottom: var(--bottom); transform: translateX(-50%); width: min(460px, calc(100% - 32px)); display: flex; gap: 4px; padding: 6px; }
+  #bar { position: fixed; z-index: 3; left: 16px; right: 16px; bottom: var(--bottom); display: flex; justify-content: center; gap: 10px; }
+  #bar .pill { position: static; }
+  nav.pill { flex: 0 1 380px; min-width: 0; display: flex; gap: 4px; padding: 6px; }
+  #go { flex: none; min-width: 104px; height: 74px; padding: 0 26px; font-size: 20px; font-weight: 700; }
+  #go.end { color: var(--red); }
   nav button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: 62px;
     border-radius: 99px; background: none; color: var(--dim); font-size: 15px; }
   nav button[aria-current=true] { background: #e6eaee; color: var(--ink); font-weight: 700; }
-  #end { color: var(--red); }
   svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
   /* Panels cover the video instead of hiding it: Safari pauses hidden video. */
@@ -70,26 +70,29 @@
 <h1 class="pill" id="name">BlindSpot</h1>
 <div class="pill" id="mic"><i></i><span id="mictext">Not started</span></div>
 <div class="sr" id="status" role="status">Ready</div>
-<button id="main" class="start">Start</button>
+<button id="main" hidden>Ask a question</button>
 <div class="pill" id="caption">Hold the camera upright at chest height, facing forward.</div>
 <section class="panel" id="objects" hidden><h2>Remembered objects</h2><div id="things"></div></section>
 <section class="panel" id="talk" hidden><h2>Conversation</h2>
   <form id="form"><input id="text" aria-label="Type a question" placeholder="Type a question" autocomplete="off"><button>Ask</button></form>
   <ul id="log"></ul></section>
-<nav class="pill" aria-label="Screens">
+<div id="bar"><nav class="pill" aria-label="Screens">
   <button data-to="home" aria-current="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>Home</button>
   <button data-to="objects"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>Objects</button>
   <button data-to="talk"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H10l-5 4v-4H4z"/></svg>Talk</button>
-  <button id="end" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg>End</button>
-</nav>
+</nav><button class="pill" id="go">Start</button></div>
 <script>
 const $ = id => document.getElementById(id);
 const WAKE = /\b(?:hey |hi |ok )?blind ?sp(?:ot|ort)s?\b[,.!?]*\s*/i;
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const canvas = document.createElement('canvas');
 let running = 0, runs = 0, listening = false, rec = null, wake = null, lock = null, tab = 'home';
-let hot = false, woke = false, waiting = false, micOff = false, heardTimer = 0, capTimer = 0;
+let hot = false, woke = false, waiting = false, micOff = false, heardTimer = 0, capTimer = 0, past = '', micWas = '';
 const LANG = /^en/i.test(navigator.language) ? navigator.language : 'en-US';
+
+// Goes into the run's log on the laptop, so a problem on this device can be traced.
+const report = (what, detail) => fetch('/report', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ what, detail: String(detail) }) }).catch(() => {});
 
 // The green light is on only while a question is really being recorded.
 function mic() {
@@ -97,6 +100,7 @@ function mic() {
   $('mic').classList.toggle('on', on);
   $('mictext').textContent = !running ? 'Not started' : on ? 'Listening' : now ? 'Speaking' : micOff ? 'Mic off'
     : waiting ? 'Say “BlindSpot”' : 'Tap to ask';
+  if (running && micWas !== $('mictext').textContent) report('mic', micWas = $('mictext').textContent);
 }
 function caption(text, kind) {
   clearTimeout(capTimer); $('caption').textContent = text; $('caption').className = 'pill ' + (kind || '');
@@ -108,21 +112,49 @@ const loadVoice = () => { const v = speechSynthesis.getVoices();
   voice = v.find(x => /^en/i.test(x.lang) && x.localService) || v.find(x => /^en/i.test(x.lang)) || null; };
 loadVoice(); speechSynthesis.onvoiceschanged = loadVoice;
 
-function next() {
-  if (now || listening || !queue.length) return;
-  const m = now = queue.shift();
+// The laptop makes the sound and one <audio> element, unlocked by the Start tap,
+// plays it. Safari's own voice is only the fallback: it can be silent on an iPad.
+const player = new Audio(), clips = new Map(), LOST = 'Connection lost. I cannot warn you right now.';
+const SILENCE = 'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSADAAAA' + 'A'.repeat(1066) + '==';
+const route = type => { try { navigator.audioSession.type = type; } catch (e) {} };   // Safari only
+async function clip(text, audio) {
+  if (audio) return 'data:audio/mpeg;base64,' + audio;
+  if (!clips.has(text)) {
+    const r = await fetch('/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }), signal: AbortSignal.timeout(2500) });
+    if (r.status !== 200) throw new Error('voice ' + r.status);
+    clips.set(text, URL.createObjectURL(await r.blob()));
+    if (clips.size > 40) { const old = [...clips.keys()].find(k => k !== LOST); URL.revokeObjectURL(clips.get(old)); clips.delete(old); }
+  }
+  return clips.get(text);
+}
+function ownVoice(m, done) {
   const u = new SpeechSynthesisUtterance(m.text);
   if (voice) u.voice = voice;
   u.rate = m.kind === 'alert' ? 1.15 : 1.02;
-  const done = () => { if (now !== m) return; now = null; clearTimeout(m.guard); next();
-    if (!now) { capTimer = setTimeout(() => caption(''), 1500); mic(); startWake(); } };
   u.onend = u.onerror = done;
-  m.guard = setTimeout(done, 3000 + m.text.length * 110);   // iOS sometimes drops onend
-  caption(m.text, m.kind); mic();
-  stopWake();                                            // or it would hear our own voice
   speechSynthesis.resume(); speechSynthesis.speak(u);
 }
-function hush() { const m = now; now = null; if (m) clearTimeout(m.guard); speechSynthesis.cancel(); return m; }
+
+function next() {
+  if (now || listening || !queue.length) return;
+  const m = now = queue.shift();
+  const done = () => { if (now !== m) return; now = null; clearTimeout(m.guard); next();
+    if (!now) { capTimer = setTimeout(() => caption(''), 1500); mic(); startWake(); } };
+  m.guard = setTimeout(done, 5000 + m.text.length * 110);   // iOS sometimes drops the end event
+  caption(m.text, m.kind); mic();
+  stopWake();                                            // or it would hear our own voice
+  route('playback');
+  clip(m.text, m.audio).then(url => {
+    if (now !== m) return;
+    player.src = url; player.onended = done;
+    return player.play().then(() => report('sound', 'playing: ' + m.text));
+  }).catch(e => {
+    if (now !== m) return;                                // cut off by something newer
+    report('sound', 'failed, using own voice: ' + e); ownVoice(m, done);
+  });
+}
+function hush() { const m = now; now = null; if (m) clearTimeout(m.guard); player.pause(); speechSynthesis.cancel(); return m; }
 function say(list) {
   for (const m of list || []) {
     if (m.interrupt) {
@@ -157,7 +189,7 @@ async function loop(run) {
       say(d.speak);
     } catch (e) {
       if (running === run && $('status').textContent !== 'Connection lost')
-        say([{ kind: 'alert', text: 'Connection lost. I cannot warn you right now.', interrupt: true }]);
+        say([{ kind: 'alert', text: LOST, interrupt: true }]);
       if (running === run) $('status').textContent = 'Connection lost';
       await new Promise(r => setTimeout(r, 800));
     }
@@ -186,7 +218,7 @@ function listen() {
   r.lang = LANG;
   r.onstart = () => { hot = true; mic(); };
   r.onresult = e => { got = e.results[0][0].transcript; };
-  r.onerror = e => { denied = /not-allowed/.test(e.error); };
+  r.onerror = e => { denied = /not-allowed/.test(e.error); report('question mic', e.error); };
   r.onend = () => {
     const cut = !listening; listening = hot = false; mic();
     if (!running) return;
@@ -195,7 +227,7 @@ function listen() {
     else if (!cut) say([{ kind: 'answer', text: "I didn't catch that." }]);
     startWake();
   };
-  setTimeout(() => { try { r.start(); } catch (e) { r.onend(); } }, 150);
+  setTimeout(() => { route('auto'); try { r.start(); } catch (e) { r.onend(); } }, 150);
 }
 function stopWake() { clearTimeout(heardTimer); woke = waiting = false; try { wake && wake.abort(); } catch (e) {} mic(); }
 function startWake() {
@@ -213,14 +245,17 @@ function startWake() {
       clearTimeout(heardTimer);
       last.isFinal ? go() : heardTimer = setTimeout(go, 1300);   // Safari does not always mark the end
     };
-    wake.onerror = e => { if (/not-allowed/.test(e.error)) { micOff = true; mic(); } };
+    wake.onerror = e => { if (!/aborted|no-speech/.test(e.error)) report('wake mic', e.error); if (/not-allowed/.test(e.error)) { micOff = true; mic(); } };
     wake.onend = () => { waiting = false; if (!woke) mic(); setTimeout(startWake, 400); };
   }
+  route('auto');
   try { wake.start(); } catch (e) {}
 }
 
-$('main').onclick = async () => {
-  if (running) return listen();
+$('main').onclick = listen;
+$('go').onclick = async () => {
+  if (running) return end();
+  route('playback'); player.src = SILENCE; player.play().catch(() => {});                // unlock sound inside the tap
   const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u);  // unlock iOS audio
   try {
     $('video').srcObject = await navigator.mediaDevices.getUserMedia({ audio: false,
@@ -231,11 +266,13 @@ $('main').onclick = async () => {
     return say([{ kind: 'answer', text: 'I need the camera. Please allow it and tap Start again.' }]);
   }
   await fetch('/reset', { method: 'POST' }).catch(() => {});
-  running = ++runs; micOff = false; caption(''); mic();
-  $('main').className = ''; $('main').textContent = 'Ask a question'; $('end').hidden = false;
+  running = ++runs; micOff = false; past = micWas = ''; caption(''); mic();
+  $('main').hidden = false; $('go').textContent = 'End'; $('go').classList.add('end');
+  clip(LOST).catch(() => {});                              // cannot be fetched once it is needed
   try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
   say([{ kind: 'answer', text: 'BlindSpot is ready. Look around slowly so I can learn the space.' }]);
   startWake(); loop(running);
+  setTimeout(() => report('device', navigator.userAgent + ' | speech recognition: ' + !!SR + ' | audio session: ' + !!navigator.audioSession), 3000);
 };
 // --- tabs -------------------------------------------------------------------
 const NAMES = { alert: 'Alert', nav: 'Directions', answer: 'Answer', scene: 'Description', you: 'You asked' };
@@ -250,14 +287,15 @@ let drawn = '';                                          // redraw only on chang
 async function refresh() {
   if (tab === 'home') return;
   try {
-    const s = await (await fetch('/state')).json();
-    const key = tab + JSON.stringify([s.things.map(t => [t.id, t.moved, !!t.thumb]), s.log]);
+    const s = await (await fetch('/state' + (past ? '?run=' + past : ''))).json();
+    const key = tab + JSON.stringify([!running, s.things.map(t => [t.id, t.moved, !!t.thumb]), s.log]);
     if (key === drawn) return;
     drawn = key;
     $('things').replaceChildren(...s.things.length ? s.things.slice().reverse().map(t => {
       const d = el('div', 'thing'), pic = el(t.thumb ? 'img' : 'i'), go = el('button', '', 'Guide me');
       if (t.thumb) { pic.src = 'data:image/jpeg;base64,' + t.thumb; pic.alt = ''; }
       go.setAttribute('aria-label', 'Guide me to the ' + t.label); go.onclick = () => ask('take me to the ' + t.label);
+      go.hidden = !running;
       d.append(pic, el('span', '', t.label + (t.place ? ', saved place' : t.moved ? ', moved' : '')), go); return d;
     }) : [el('p', '', 'Nothing yet. Look around slowly and objects will appear here.')]);
     $('log').replaceChildren(...s.log.map(m => { const li = el('li', m.kind); li.append(el('b', '', NAMES[m.kind]), m.text); return li; }));
@@ -266,16 +304,16 @@ async function refresh() {
 setInterval(refresh, 1500);
 
 $('form').onsubmit = e => { e.preventDefault(); ask($('text').value); $('text').value = ''; };
-$('end').onclick = () => {
+function end() {
   running = 0; hush(); queue = [];
   if (listening) try { rec.abort(); } catch (e) {}
   stopWake(); show('home');
   $('video').srcObject.getTracks().forEach(t => t.stop());
   if (lock) lock.release().catch(() => {});
-  fetch('/reset', { method: 'POST' }).catch(() => {});
-  $('main').className = 'start'; $('main').textContent = 'Start'; $('end').hidden = true; $('status').textContent = 'Ended';
+  fetch('/reset', { method: 'POST' }).then(r => r.json()).then(d => { past = d.run || ''; }).catch(() => {});  // keep showing this run
+  $('main').hidden = true; $('go').textContent = 'Start'; $('go').classList.remove('end'); $('status').textContent = 'Ended';
   say([{ kind: 'answer', text: 'Session ended.' }]);
-};
+}
 document.addEventListener('visibilitychange', async () => {
   if (!document.hidden && running) try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
 });

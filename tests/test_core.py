@@ -1,4 +1,6 @@
 """Logic tests; no GPU, camera or network needed.  Run: pytest"""
+import base64
+import json
 import math
 from types import SimpleNamespace as NS
 
@@ -197,15 +199,17 @@ def test_navigation_tells_user_to_stop_when_tracking_is_lost():
 
 
 # --- the whole app over HTTP, with stand-ins for the GPU models --------------
-def test_app_end_to_end(monkeypatch):
+def test_app_end_to_end(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from blindspot import server
+    from blindspot.runs import Runs
     from blindspot.session import Session
     K = intrinsics(480, 640); rng = np.random.default_rng(0)
     v = np.mgrid[0:640, 0:480][0]
     depth = np.minimum(1.3 * K[1, 1] / np.maximum(v - K[1, 2], 1), 3.0)   # floor, then a wall
     picture = cv2.resize(rng.integers(0, 255, (160, 120, 3), np.uint8), (480, 640))
-    monkeypatch.setattr(server, "session", Session(lambda img: ([], depth.copy()), ask=lambda *a: "A blank wall."))
+    monkeypatch.setattr(server, "session", Session(lambda img: ([], depth.copy()), ask=lambda *a: "A blank wall.", runs=Runs(tmp_path)))
+    monkeypatch.setattr(server, "RUNS", server.session.runs)
     jpg = cv2.imencode(".jpg", picture)[1].tobytes()
     with TestClient(server.app) as c:
         assert c.get("/state").status_code == 403 and c.post("/frame", content=jpg).status_code == 403
@@ -219,8 +223,17 @@ def test_app_end_to_end(monkeypatch):
         assert state["live"] and abs(state["pose"][1] - 1.3) < 0.1
         assert c.get("/view.jpg").content[:2] == b"\xff\xd8"
         said = c.post("/ask", json={"text": "remember this as the door"}).json()["speak"]
+        assert not said[0]["audio"] or base64.b64decode(said[0]["audio"])[0] == 0xff     # MP3, or none without Windows
         assert "door" in said[0]["text"] and c.get("/state").json()["things"][0]["place"]
-        c.post("/reset")
+        run = c.post("/reset").json()["run"]            # the finished run is kept, with its log
+        assert [r["id"] for r in c.get("/runs").json()] == [run]
+        assert c.get(f"/state?run={run}").json()["things"][0]["label"] == "door"
+        assert c.get(f"/cloud?run={run}").content[:len(cloud) * 16] == cloud.tobytes()
+        assert c.get(f"/view.jpg?run={run}").content[:2] == b"\xff\xd8"
+        events = [json.loads(x)["event"] for x in (tmp_path / run / "log.jsonl").read_text("utf-8").splitlines()]
+        assert {"frame", "question", "say", "end"} <= set(events)
+        assert c.get("/state?run=../../blindspot").status_code == 404
+        assert c.post("/reset").json()["run"] is None   # nothing new to save
         assert c.get("/cloud").content == b"" and c.get("/state").json()["things"] == []
 
 
