@@ -1,6 +1,6 @@
 # BlindSpot v2
 
-BlindSpot turns a phone or iPad camera into a guide for blind people. It warns about obstacles, remembers where things are, and talks you to them.
+BlindSpot turns a phone or tablet camera into a guide for blind people. It warns about obstacles, remembers where things are, and talks you to them.
 
 - **Warns first.** Anything in your walking path, including things at head height that a cane misses, triggers a spoken alert. Alerts are computed on the laptop and never wait for the cloud.
 - **Remembers objects.** "Where is my bag?" → "I saw your bag 2 minutes ago, about 4 steps away, on your left."

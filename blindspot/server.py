@@ -1,4 +1,4 @@
-"""Web server. The phone or iPad is the eyes and voice; this laptop is the brain.
+"""Web server. The phone is the eyes and voice; this laptop is the brain.
 
     python -m blindspot.server
     ngrok http 8000            # phones only allow the camera over https
